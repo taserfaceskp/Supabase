@@ -1,0 +1,81 @@
+-- Base Tables (Filtered Cleaned Table As Source For All)
+create or replace function get_sale_dashboard(report_date date  )
+returns table(
+  daily_metrics json ,
+  monthly_metrics json ,
+  kpi_cards json ,
+  leaderboard_metrics json
+)
+language plpgsql
+as $$ 
+begin 
+return query 
+WITH base AS (
+  SELECT u.name AS sales_representative, 
+    o.order_date_time AS order_date,
+    (o.amount - o.discount_amount) AS revenue
+  FROM orders o JOIN users u ON o.created_by = u.user_id
+  WHERE o.order_date_time BETWEEN DATE_TRUNC('month',  report_date - INTERVAL '1 month') AND  report_date
+),
+daily_summary AS (
+  SELECT order_date,
+  COUNT(*) AS no_of_sales,
+  SUM(revenue) AS total_revenue
+  FROM base
+  WHERE order_date >= DATE_TRUNC('month',  report_date)
+  GROUP BY 1
+  ORDER BY 1
+),
+monthly_summary AS (
+  SELECT EXTRACT(YEAR FROM order_date_time) as year,
+  EXTRACT(MONTH FROM order_date_time) as month,
+  COUNT(*) AS no_of_sales
+  FROM orders
+  GROUP BY 1,2
+  ORDER BY 1,2
+),
+kpi_metrics_cards AS (
+  SELECT
+  -- TODAY METRICS
+  COUNT(*) FILTER (WHERE order_date = report_date) AS "TODAY_SALES",
+  SUM(revenue) FILTER (WHERE order_date = report_date) AS "TODAY_REVENUE",
+
+  -- MONTH TO DATE (MTD) METRICS
+  COUNT(*) FILTER (WHERE order_date >= DATE_TRUNC('month', report_date)) AS mtd_sales,
+  SUM(revenue) FILTER (WHERE order_date >= DATE_TRUNC('month',  report_date)) AS "MTD_REVENUE",
+
+  -- PREVIOUS MONTH SAME DAY (PMSD) METRICS
+  COUNT(*) FILTER (WHERE order_date <= (DATE '2026-05-18' - INTERVAL '1 month')::date) AS "PMSD_SALES",
+  SUM(revenue) FILTER (WHERE order_date <= (DATE '2026-05-18' - INTERVAL '1 month')::date) AS "PMSD_REVENUE",
+
+  -- PREVIOUS MONTH (PM) TOTAL METRICS
+  COUNT(*) FILTER (WHERE order_date < DATE_TRUNC('month',  report_date)) AS "PM_SALES",
+  SUM(revenue) FILTER (WHERE order_date < DATE_TRUNC('month',  report_date)) AS "PM_REVENUE"
+  FROM base
+),
+leaderboard AS (
+  SELECT *
+  FROM 
+  (
+  SELECT sales_representative, count(*) today_sales, sum(revenue) today_revenue
+  FROM base
+  WHERE order_date = report_date
+  GROUP By 1) AS ts
+  RIGHT JOIN 
+  (
+  SELECT sales_representative, count(*) mtd_sales, sum(revenue) mtd_revenue
+  FROM base
+  WHERE order_date >= DATE_TRUNC('month', report_date)
+  GROUP By 1
+  ) AS ms
+  ON ts.sales_representative = ms.sales_representative
+  ORDER BY ms.mtd_sales DESC
+)
+SELECT
+  (SELECT json_agg(to_jsonb(d)) FROM daily_summary d)::json AS daily_metrics,
+  (SELECT json_agg(to_jsonb(m)) FROM monthly_summary m)::json AS monthly_metrics,
+  (SELECT to_jsonb(k) FROM kpi_metrics_cards k)::json AS kpi_cards,
+  (SELECT json_agg(to_jsonb(l)) FROM leaderboard l)::json AS leaderboard_metrics;
+
+end ;
+$$ ;
